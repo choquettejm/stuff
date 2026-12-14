@@ -1,0 +1,651 @@
+
+hostname {{hostname}}
+
+ip domain name emn.com
+ip name-server {{dnsServerIP1}} {{dnsServerIP2}}
+
+clock timezone {{timeZone}} {{UTCoffset}} 0
+
+{% if WLCRole == 'Anchor' %}
+vlan 421
+name guest_lan
+{% elif WLCRole == 'Foreign' %}
+vlan 50
+name wlan_users
+exit
+vlan 997
+name dummyguest
+exit
+vlan 1265
+name emn-iot_wlan
+exit
+vlan group emncorp_wlans vlan-list 50
+{% endif %}
+
+{% if WLCRole == 'Anchor' %}
+interface vlan 421
+description Guest LAN 
+ip address 172.20.8.8 255.255.252.0
+ip helper-address {{IpAddress}}
+exit
+interface TwoGigabitEthernet0/0/1
+description guest_lan 
+switchport trunk allowed vlan 421
+switchport mode trunk
+{% elif WLCRole == 'Foreign' %}
+{% if model == 'C9800-CL-K9' %}
+interface GigabitEthernet2
+description user_wlan
+switchport mode access
+switchport access vlan 50
+exit
+interface GigabitEthernet3
+description emn-iot_wlan
+switchport mode access
+switchport access vlan 1265
+exit
+{% elif model == 'C9800-L-C-K9' %}
+interface port-channel 1
+switchport trunk allowed vlan add 50,1265
+exit
+{% endif %}
+{% endif %}
+
+ntp server time.emn.com prefer
+service tcp-keepalives-in
+service tcp-keepalives-out
+wireless rf-network {{siteName}}
+wireless mgmt-via-wireless
+device classifier
+wireless client syslog-detailed
+
+crypto pki certificate map map1 1
+issuer-name co Cisco Manufacturing CA
+exit
+crypto pki trustpool policy
+match certificate map1 allow expired-certificate
+exit
+
+{% if WLCRole == 'Anchor' %}
+wireless mobility group name {{siteName}}External
+y
+{% elif WLCRole == 'Foreign' %}
+wireless mobility group name {{siteName}}
+y
+{% endif %}
+
+
+{# AAA Service and groups section #}
+{% if WLCRole == 'Foreign' %}
+
+  {# ---- 1) User-provided entries first ---- #}
+  {% set ise_servers = [
+    {'name': iseServerName01|default('')|trim, 'ip': iseServerIP01|default('')|trim, 'source': 'user'},
+    {'name': iseServerName02|default('')|trim, 'ip': iseServerIP02|default('')|trim, 'source': 'user'}
+  ] %}
+
+  {# ---- 2) Static servers for NAR, LAR, KPT ---- #}
+  {% if siteRegion in ['NAR', 'LAR', 'KPT'] %}
+    {% set static = [
+      {'name':'cisepsnaab01','ip':'10.192.176.175','source':'static'},
+      {'name':'cisepsnach01','ip':'10.193.1.166','source':'static'},
+      {'name':'radius-kpt-vip','ip':'10.64.210.23','source':'static'}
+    ] %}
+  {% elif siteRegion == 'EMEA' %}
+    {% set static = [
+      {'name':'cisepsnenl01','ip':'10.38.41.220','source':'static'}
+    ] %}
+  {% elif siteRegion == 'APR' %}
+    {% set static = [] %}
+    {% if countryCode == 'CN' %}
+      {% set static = static + [{'name':'cisepsnsas01','ip':'10.54.96.101','source':'static'}] %}
+    {% endif %}
+    {% set static = static + [{'name':'cisepsnsmt01','ip':'10.53.129.101','source':'static'}] %}
+  {% else %}
+    {% set static = [] %}
+  {% endif %}
+
+  {# ---- 3) Skip list to make static servers authoritative ---- #}
+  {% set skip_list = [] %}
+  {% for s in static %}
+    {% set skip_list = skip_list + [s.name|lower] %}
+  {% endfor %}
+
+  {# ---- 4) Merge lists: user-first order ---- #}
+  {% set combined = ise_servers + static %}
+
+  {# ---- 5) Namespace trackers ---- #}
+  {% set ns = namespace(rendered_ips=[], rendered_names=[]) %}
+
+  {# ---- 6) Emit: Radius server + Dynamic-author (deduped) ---- #}
+  {% for s in combined %}
+    {% set name = s.name %}
+    {% set ip = s.ip %}
+    {% set lname = (name|lower) if name else '' %}
+    {% set ip_lower = (ip|lower) if ip else '' %}
+
+    {# Radius server: needs name + IP; skip user duplicates of static names; dedupe by name #}
+    {% if name and ip and not (s.source == 'user' and lname in skip_list) and (lname not in ns.rendered_names) %}
+radius server {{ name }}
+address ipv4 {{ ip }} auth-port 1812 acct-port 1813
+timeout 5
+key 0 {{ iseRadKey }}
+exit
+      {% set ns.rendered_names = ns.rendered_names + [lname] %}
+    {% endif %}
+
+    {# Dynamic-author: dedupe by IP #}
+    {% if ip and ip_lower not in ns.rendered_ips %}
+aaa server radius dynamic-author
+client {{ ip }} server-key 0 {{ iseRadKey }}
+exit
+      {% set ns.rendered_ips = ns.rendered_ips + [ip_lower] %}
+    {% endif %}
+  {% endfor %}
+
+  {# ---- 7) AAA Group: names we actually emitted in Radius ---- #}
+  {% set ng = namespace(group_names=[]) %}
+  {% for s in combined %}
+    {% set name = s.name %}
+    {% if name %}
+      {% set lname = name|lower %}
+      {% if not (s.source == 'user' and lname in skip_list) %}
+        {% if lname in ns.rendered_names and lname not in ng.group_names %}
+          {% set ng.group_names = ng.group_names + [name] %}
+        {% endif %}
+      {% endif %}
+    {% endif %}
+  {% endfor %}
+
+  {# ---- 8) Emit group if we have members ---- #}
+  {% if ng.group_names %}
+aaa group server radius aaa{{ siteCode|upper }}
+  {% for n in ng.group_names %}
+server name {{ n }}
+  {% endfor %}
+exit
+  {% endif %}
+
+{% endif %}
+{# AAA Service and groups section #}
+
+
+radius server {{GuestAuthServerName1}}
+address ipv4 {{GuestAuthServerIP1}} auth-port 1812 acct-port 1813
+timeout 5
+key 0 {{iseRadKey}}
+exit
+radius server {{GuestAuthServerName2}}
+address ipv4 {{GuestAuthServerIP2}} auth-port 1812 acct-port 1813
+timeout 5
+key 0 {{iseRadKey}}
+exit
+tacacs server tacacs-kpt-vip
+address ipv4 10.64.210.22
+key 0 {{iseTacKey}}
+exit
+tacacs server cisepsnaab01
+address ipv4 10.192.176.17
+key 0 {{iseTacKey}}
+exit
+tacacs server cisepsnach01
+address ipv4 10.193.1.166
+key 0 {{iseTacKey}}
+exit
+{% if siteRegion == 'EMEA' %}
+tacacs server cisepsnenl01
+address ipv4 10.38.41.220
+key 0 {{iseTacKey}}
+exit
+{% endif %}
+
+aaa group server radius guest_radius
+server name {{GuestAuthServerName1}}
+server name {{GuestAuthServerName2}}
+exit
+aaa group server tacacs+ tacacsKPT
+{% if siteRegion == 'EMEA' %}
+server name cisepsnenl01
+{% endif %}
+server name cisepsnaab01
+server name cisepsnach01
+server name tacacs-kpt-vip
+exit
+
+{% if WLCRole == 'Anchor' %}
+aaa server radius dynamic-author
+client 10.192.176.87 server-key 0 {{iseRadKey}}
+client 10.193.1.27 server-key 0 {{iseRadKey}}
+exit
+{% endif %}
+
+aaa authentication login tacMethod local group tacacsKPT
+aaa authentication dot1x radAuthMethod group aaa{{ siteCode|upper }}
+aaa authentication dot1x emn-managed_Auth group guest_radius
+aaa authorization exec tacMethod local group tacacsKPT
+aaa authorization network guestRadAuthorMethod group guest_radius
+aaa authorization network iotRadiusMethod group aaa{{ siteCode|upper }}
+aaa accounting update newinfo periodic 2880
+aaa accounting identity Guest_Acct_List start-stop group guest_radius
+aaa accounting identity emncorp_acct_list start-stop group aaa{{ siteCode|upper }}
+aaa accounting network RadAccounting start-stop group aaa{{ siteCode|upper }}
+aaa accounting network GuestAccounting start-stop group guest_radius
+aaa accounting identity GuestAccounting start-stop group guest_radius
+aaa accounting commands 15 default start-stop group tacacsKPT
+
+{% if WLCRole == 'Anchor' %}
+ip http server
+{% elif WLCRole == 'Foreign' %}
+no ip http server
+{% endif %}
+ip http authentication aaa login-authentication tacMethod
+ip http authentication aaa exec-authorization tacMethod
+ip http secure-server
+ip http timeout-policy idle 600 life 180 requests 25 
+ip http session-idle-timeout 1200
+{% if model == 'C9800-CL-K9' %}
+ip tftp source-interface GigabitEthernet 1
+ip ftp source-interface GigabitEthernet 1
+{% elif model == 'C9800-L-C-K9' %}
+{% if WLCRole == 'Anchor' %}
+ip tftp source-interface vlan 404
+ip ftp source-interface vlan 404
+{% elif WLCRole == 'Foreign' %}
+ip tftp source-interface vlan 34
+ip ftp source-interface vlan 34
+{% endif %}
+{% endif %}
+ip tftp blocksize 8192
+
+{% if WLCRole == 'Anchor' %}
+ip dhcp pool guest_dhcp
+network 172.20.8.0 255.255.252.0
+default-router 172.20.8.1
+dns-server 136.228.208.12 136.228.197.27
+lease 0 23 59
+reserved-only
+exit
+ip dhcp excluded-address 172.20.8.0 172.20.8.9
+ip dhcp excluded-address 172.20.11.254 172.20.11.255
+{% endif %}
+
+{% if WLCRole == 'Anchor' %}
+parameter-map type webauth global
+type webauth
+virtual-ip ipv4 192.0.2.1
+intercept-https-enable
+exit
+{% endif %}
+
+{% if WLCRole == 'Foreign' %}
+parameter-map type webauth global
+type webauth
+virtual-ip ipv4 192.0.2.1
+exit
+{% endif %}
+
+line vty 0 4
+authorization exec tacMethod
+login authentication tacMethod
+transport input ssh
+logging synchronous
+exec-timeout 30 0
+exit
+line vty 5 50
+authorization exec tacMethod
+login authentication tacMethod
+transport input ssh
+logging synchronous
+exec-timeout 30 0
+exit
+line con 0
+authorization exec tacMethod
+login authentication tacMethod
+stopbits 1
+exit
+
+{% if WLCRole == 'Foreign' %}
+    {% if siteRegion == 'NAR' %}
+wireless mobility group member mac-address 8c1e.8069.a78b ip 10.46.136.22 public-ip 10.46.136.22 group AshburnExternal data-link-encryption
+wireless mobility group member mac-address 8c1e.8069.a7ab ip 10.46.136.21 public-ip 10.46.136.21 group AshburnExternal data-link-encryption
+wireless mobility group member mac-address 8c1e.8069.b50b ip 10.47.136.22 public-ip 10.47.136.22 group ChicagoExternal data-link-encryption
+wireless mobility group member mac-address 8c1e.8069.b76b ip 10.47.136.21 public-ip 10.47.136.21 group ChicagoExternal data-link-encryption
+    {% elif siteRegion == 'LAR' %}
+wireless mobility group member mac-address 8c1e.8069.a78b ip 10.46.136.22 public-ip 10.46.136.22 group AshburnExternal data-link-encryption
+wireless mobility group member mac-address 8c1e.8069.a7ab ip 10.46.136.21 public-ip 10.46.136.21 group AshburnExternal data-link-encryption
+wireless mobility group member mac-address 8c1e.8069.b50b ip 10.47.136.22 public-ip 10.47.136.22 group ChicagoExternal data-link-encryption
+wireless mobility group member mac-address 8c1e.8069.b76b ip 10.47.136.21 public-ip 10.47.136.21 group ChicagoExternal data-link-encryption
+    {% elif siteRegion == 'KPT' %}
+wireless mobility group member mac-address 8c1e.8069.a78b ip 10.46.136.22 public-ip 10.46.136.22 group AshburnExternal data-link-encryption
+wireless mobility group member mac-address 8c1e.8069.a7ab ip 10.46.136.21 public-ip 10.46.136.21 group AshburnExternal data-link-encryption
+wireless mobility group member mac-address 8c1e.8069.b50b ip 10.47.136.22 public-ip 10.47.136.22 group ChicagoExternal data-link-encryption
+wireless mobility group member mac-address 8c1e.8069.b76b ip 10.47.136.21 public-ip 10.47.136.21 group ChicagoExternal data-link-encryption
+    {% elif siteRegion == 'EMEA' %}
+wireless mobility group member mac-address 8c1e.8069.de6b ip 10.38.42.22 public-ip 10.38.42.22 group AmsterdamExternal data-link-encryption
+wireless mobility group member mac-address 8c1e.8069.e18b ip 10.38.42.21 public-ip 10.38.42.21 group AmsterdamExternal data-link-encryption
+    {% elif siteRegion == 'APR' %}
+        {%if Country == 'China' %}
+        wireless mobility group member mac-address 8c1e.806e.0f0b ip 10.54.34.20 public-ip 10.54.34.20 group APRNorthExternal data-link-encryption
+        wireless mobility group member mac-address 8c1e.806e.1d2b ip 10.54.34.21 public-ip 10.54.34.21 group APRNorthExternal data-link-encryption
+        {% else %}
+        wireless mobility group member mac-address 8c1e.8069.b4ab ip 10.53.64.20 public-ip 10.53.64.20 group APRSouthExternal data-link-encryption
+        wireless mobility group member mac-address 8c1e.8069.b5cb ip 10.53.64.21 public-ip 10.53.64.21 group APRSouthExternal data-link-encryption
+        {% endif %}
+    {% endif %}
+{% endif %}
+
+{% if localAnchorIP == 'None' %}
+
+{% else %}
+wireless mobility group member mac-address {{localAnchorMAC}} ip {{localAnchorIP}} public-ip {{localAnchorIP}} group {{localAnchorRFGroupName}} data-link-encryption
+{% endif %}
+
+{% if WLCRole == 'Foreign' %}
+ap profile emn-ap-profile
+awips
+awips forensic
+country {{countryCode}}
+description "default emn ap profile"
+hyperlocation
+ntp ip 0.0.0.0
+syslog host 10.64.128.163
+tcp-adjust-mss size 1300
+link-encryption
+y
+exit
+ap profile default-ap-profile
+tcp-adjust-mss size 1300
+#INTERACTIVE
+link-encryption
+y
+exit
+{% endif %}
+
+flow exporter avc_local_exporter
+ destination local wlc
+ exit
+flow monitor avc_ipv4_assurance
+ exporter avc_local_exporter
+ cache timeout active 60
+ default cache entries
+ record wireless avc ipv4 assurance
+ exit
+{% if WLCRole == 'Foreign' %}
+wireless profile policy emncorp-wpa
+shutdown
+aaa-override
+accounting-list emncorp_acct_list
+autoqos mode voice
+description "EMN Corporate - WPA"
+dhcp-tlv-caching
+http-tlv-caching
+ipv4 flow monitor avc_ipv4_assurance input
+ipv4 flow monitor avc_ipv4_assurance output
+ipv4 flow monitor avc_ipv4_assurance_rtp input
+ipv4 flow monitor avc_ipv4_assurance_rtp output
+nac
+radius-profiling
+service-policy input platinum-up
+service-policy output platinum
+vlan emncorp_wlans
+no shutdown
+exit
+wlan "EMN Corporate - WPA" 1 emncorp-wpa
+shutdown
+assisted-roaming dual-list
+assisted-roaming prediction
+assisted-roaming neighbor-list
+band-select
+scan-report association
+scan-report roam
+security ft
+security wpa akm dot1x-sha256
+security wpa wpa3
+security dot1x authentication-list radAuthMethod
+security pmf mandatory
+no shutdown
+exit
+wireless profile policy emn-iot
+shutdown
+aaa-override
+description "IoT Corporate - emn-iot"
+dhcp-tlv-caching
+http-tlv-caching
+nac
+radius-profiling
+vlan emn-iot_wlan
+exit
+wlan "IoT Corporate - emn-iot" 17 emn-iot
+band-select
+mac-filtering iotRadiusMethod
+security wpa psk set-key ascii 0 Y7074c2567w8404X
+no security wpa akm dot1x
+security wpa akm psk
+security dot1x authentication-list radAuthMethod
+shutdown
+exit
+wireless profile policy emn-managed
+shutdown
+aaa-override
+accounting-list Guest_Acct_List
+description emn-managed
+dhcp-tlv-caching
+http-tlv-caching
+{% if WLCRole == 'Anchor' %}
+mobility anchor
+{% elif WLCRole == 'Foreign' %}
+    {% if siteRegion == 'NAR' %}
+mobility anchor 10.46.136.21 priority 3 
+mobility anchor 10.46.136.22 priority 3
+mobility anchor 10.47.136.21 priority 3 
+mobility anchor 10.47.136.22 priority 3
+    {% endif %}
+    {% if siteRegion == 'LAR' %}
+mobility anchor 10.46.136.21 priority 3 
+mobility anchor 10.46.136.22 priority 3
+mobility anchor 10.47.136.21 priority 3 
+mobility anchor 10.47.136.22 priority 3
+    {% endif %}
+    {% if siteRegion == 'KPT' %}
+mobility anchor 10.46.136.21 priority 3 
+mobility anchor 10.46.136.22 priority 3
+mobility anchor 10.47.136.21 priority 3 
+mobility anchor 10.47.136.22 priority 3
+    {% endif %}
+    {% if siteRegion == 'EMEA' %}
+mobility anchor 10.47.136.21 priority 3 
+mobility anchor 10.47.136.22 priority 3
+    {% endif %}
+    {% if siteRegion == 'APR' %}
+mobility anchor 10.47.136.21 priority 3 
+mobility anchor 10.47.136.22 priority 3
+    {% endif %}
+{% endif %}
+{% if localAnchorIP == 'None' %}
+
+{% else %}
+mobility anchor {{localAnchorIP}} priority 1
+{% endif %}
+nac
+radius-profiling
+service-policy input bronze-up
+service-policy output bronze
+session-timeout 1800
+vlan dummyguest
+no shutdown
+exit
+wlan "Guest Internet - emn-managed" 10 emn-managed
+shutdown
+band-select
+peer-blocking drop
+scan-report association
+scan-report roam
+no security wpa akm dot1x
+security wpa akm dot1x-sha256
+security wpa wpa3
+security dot1x authentication-list emn-managed_Auth
+security pmf mandatory
+no shutdown
+exit
+{% endif %}
+
+wireless profile policy emn-portal
+shutdown
+aaa-override
+accounting-list GuestAccounting
+description "Guest Internet - emn-portal"
+dhcp-tlv-caching
+http-tlv-caching
+ipv4 dhcp required
+{% if WLCRole == 'Anchor' %}
+mobility anchor
+{% elif WLCRole == 'Foreign' %}
+    {% if siteRegion == 'NAR' %}
+mobility anchor 10.46.136.21 priority 3 
+mobility anchor 10.46.136.22 priority 3
+mobility anchor 10.47.136.21 priority 3 
+mobility anchor 10.47.136.22 priority 3
+    {% endif %}
+    {% if siteRegion == 'LAR' %}
+mobility anchor 10.46.136.21 priority 3 
+mobility anchor 10.46.136.22 priority 3
+mobility anchor 10.47.136.21 priority 3 
+mobility anchor 10.47.136.22 priority 3
+    {% endif %}
+    {% if siteRegion == 'KPT' %}
+mobility anchor 10.46.136.21 priority 3 
+mobility anchor 10.46.136.22 priority 3
+mobility anchor 10.47.136.21 priority 3 
+mobility anchor 10.47.136.22 priority 3
+    {% endif %}
+    {% if siteRegion == 'EMEA' %}
+mobility anchor 10.47.136.21 priority 3 
+mobility anchor 10.47.136.22 priority 3
+    {% endif %}
+    {% if siteRegion == 'APR' %}
+mobility anchor 10.47.136.21 priority 3 
+mobility anchor 10.47.136.22 priority 3
+    {% endif %}
+{% endif %}
+{% if localAnchorIP == 'None' %}
+
+{% else %}
+mobility anchor {{localAnchorIP}} priority 1
+{% endif %}
+nac
+radius-profiling
+service-policy input bronze-up
+service-policy output bronze
+session-timeout 0
+vlan dummyguest
+no shutdown
+exit
+wlan "Guest Internet - emn-portal" 2 emn-portal
+shutdown
+assisted-roaming dual-list
+assisted-roaming prediction
+assisted-roaming neighbor-list
+band-select
+bssmaxidle
+no ccx aironet-iesupport
+no chd
+dms
+mac-filtering guestRadAuthorMethod
+peer-blocking drop
+scan-report association
+scan-report roam
+no security ft over-the-ds
+no security ft adaptive
+no security wpa
+no security wpa akm dot1x
+no security wpa wpa2 ciphers aes
+no shutdown
+exit
+{% if WLCRole == 'Foreign' %}
+wireless tag policy default-emncorp-policy
+description "emncorp, emn-portal"
+wlan "EMN Corporate - WPA" policy emncorp-wpa
+wlan "Guest Internet - emn-portal" policy emn-portal
+wlan "Guest Internet - emn-managed" policy emn-managed
+exit
+wireless tag policy emncorp-iot-policy
+description "emncorp, emn-portal, emn-iot"
+wlan "EMN Corporate - WPA" policy emncorp-wpa
+wlan "IoT Corporate - emn-iot" policy emn-iot
+wlan "Guest Internet - emn-portal" policy emn-portal
+wlan "Guest Internet - emn-managed" policy emn-managed
+exit
+{% endif %}
+
+{% if WLCRole == 'Foreign' %}
+ap dot11 5ghz rf-profile EMN_Typical_Client_Density_5gh
+channel chan-width best
+channel remove 157
+channel remove 161
+description "Typical Density rf profile with ClickShare channels disabled"
+no shutdown
+exit
+ap dot11 5ghz rf-profile EMN_Low_Client_Density_5gh
+channel remove 157
+channel remove 161
+description "Low Density rf profile with ClickShare channels disabled"
+exit
+ap dot11 5ghz rf-profile EMN_High_Client_Density_5gh
+channel remove 157
+channel remove 161
+description "High Density rf profile with ClickShare channels disabled"
+exit
+{% if siteRegion == 'EMEA' %}
+ap dot11 5ghz rf-profile EMN_ScreenBeam_5gh
+channel chan-width 40
+channel remove 36
+channel remove 40
+channel remove 44
+description "RF profile with ScreenBeam channels disabled"
+no shutdown
+exit
+{% endif %}
+{% endif %}
+
+{% if WLCRole == 'Foreign' %}
+wireless tag rf emn-typical-rf
+24ghz-rf-policy Typical_Client_Density_rf_24gh
+{% if siteRegion == 'EMEA' %}
+5ghz-rf-policy EMN_ScreenBeam_5gh
+{% else %}
+5ghz-rf-policy EMN_Typical_Density_RF_5gh
+{% endif %}
+description "EMN Typical Density RF Tag"
+exit
+wireless tag site {{ siteCode|lower }}-site-tag
+ap-profile emn-ap-profile
+description "Default Site Tag - {{siteName}}"
+fabric control-plane default-control-plane
+exit
+{% endif %}
+
+{% if WLCRole == 'Foreign' %}
+ap dot11 5ghz shutdown
+y
+ap dot11 24ghz shutdown
+y
+ap dot11 24ghz dot11ax bss-color
+ap dot11 24ghz dot11ax target-wakeup-time
+ap dot11 24ghz dot11ax twt-broadcast
+ap dot11 5ghz dot11ax bss-color
+ap dot11 5ghz dot11ax target-wakeup-time
+ap dot11 5ghz dot11ax twt-broadcast
+no ap dot11 5ghz shutdown
+no ap dot11 24ghz shutdown
+{% endif %}
+
+
+{% if WLCRole == 'Foreign' %}
+ap filter name default-ap-filter
+ap name-regex .*
+tag policy emncorp-iot-policy
+tag rf emn-typical-rf
+tag site {{ siteCode|lower }}-site-tag
+exit
+ap filter priority 1 filter-name default-ap-filter
+{% endif %}

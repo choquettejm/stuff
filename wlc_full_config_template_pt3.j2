@@ -1,0 +1,60 @@
+telemetry receiver protocol TIG_STACK
+ host ip-address {{ tig_stack_host_ip }} {{ tig_stack_port }}
+ protocol {{ tig_stack_protocol }}
+exit
+
+{% set subscriptions = [
+    {"id": 1,  "filter": "/wireless-client-global-oper:client-global-oper-data",                                     "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 2,  "filter": "/wireless-client-oper:client-oper-data/traffic-stats",                                    "update_policy": {"type": "periodic", "interval_ms": 1000}},
+    {"id": 3,  "filter": "/wireless-client-oper:client-oper-data/dc-info",                                          "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 4,  "filter": "/wireless-client-oper:client-oper-data/sisf-db-mac",                                      "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 5,  "filter": "/wireless-access-point-oper:access-point-oper-data",                                      "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 6,  "filter": "/wireless-client-oper:client-oper-data/common-oper-data",                                 "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 7,  "filter": "/wireless-rrm-oper:rrm-oper-data/rrm-measurement",                                        "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 8,  "filter": "/wireless-client-oper:client-oper-data",                                                  "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 9,  "filter": "/process-cpu-ios-xe-oper:cpu-usage/cpu-utilization",                                      "update_policy": {"type": "periodic", "interval_ms": 500}},
+    {"id": 10, "filter": "/cdp-ios-xe-oper:cdp-neighbor-details/cdp-ios-xe-oper:cdp-neighbor-detail",               "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 11, "filter": "/memory-ios-xe-oper:memory-statistics/memory-ios-xe-oper:memory-statistic",               "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 12, "filter": "/interfaces-ios-xe-oper:interfaces",                                                      "update_policy": {"type": "periodic", "interval_ms": 500}},
+    {"id": 13, "filter": "/environment-ios-xe-oper:environment-sensors/environment-ios-xe-oper:environment-sensor", "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 14, "filter": "/interfaces-ios-xe-oper:interfaces/interfaces-ios-xe-oper:interface",                     "update_policy": {"type": "periodic", "interval_ms": 10000}},
+    {"id": 15, "filter": "/wireless-client-oper:client-oper-data/dot11-oper-data",                                  "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 16, "filter": "/oc-if:interfaces/oc-if:interface",                                                       "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 17, "filter": "/oc-if:interfaces/oc-if:interface/oc-if:state/oc-if:counters",                            "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 18, "filter": "/environment-ios-xe-oper:environment-sensors/environment-ios-xe-oper:environment-sensor", "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 19, "filter": "/process-memory-ios-xe-oper:memory-usage-processes/process-memory-ios-xe-oper:memory-usage-process", "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 20, "filter": "/oc-wifi-phy:radios/oc-wifi-phy:radio",                                                   "update_policy": {"type": "on-change"}},
+    {"id": 21, "filter": "/wireless-access-point-oper:access-point-oper-data/wireless-access-point-oper:radio-oper-data/wireless-access-point-oper:radio-band-info", "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 22, "filter": "/wireless-access-point-oper:access-point-oper-data/wireless-access-point-oper:radio-oper-data/wireless-access-point-oper:phy-ht-cfg", "update_policy": {"type": "on-change"}},
+    {"id": 23, "filter": "/platform-sw-ios-xe-oper:cisco-platform-software/platform-sw-ios-xe-oper:control-processes", "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 24, "filter": "/device-hardware-xe-oper:device-hardware-data/device-hardware-xe-oper:device-hardware",   "update_policy": {"type": "periodic", "interval_ms": 36000}},
+    {"id": 25, "filter": "/platform-sw-ios-xe-oper:cisco-platform-software/platform-sw-ios-xe-oper:control-processes/platform-sw-ios-xe-oper:control-process/platform-sw-ios-xe-oper:per-core-stats", "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 26, "filter": "/aaa-ios-xe-oper:aaa-data",                                                               "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 27, "filter": "/wireless-access-point-oper:access-point-oper-data/wireless-access-point-oper:ethernet-if-stats", "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 28, "filter": "/wireless-access-point-oper:access-point-oper-data/wireless-access-point-oper:oper-data", "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 29, "filter": "/platform-sw-ios-xe-oper:cisco-platform-software/platform-sw-ios-xe-oper:q-filesystem",   "update_policy": {"type": "periodic", "interval_ms": 20000}},
+    {"id": 30, "filter": "/wireless-mobility-oper:mobility-oper-data/wlan-client-limit",                            "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 31, "filter": "/if:interfaces-state/if:interface",                                                       "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 32, "filter": "/wireless-oper-awips:awips-oper-data",                                                    "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 33, "filter": "/wireless-access-point-oper:access-point-oper-data/capwap-data",                          "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 34, "filter": "/wireless-rrm-oper:rrm-oper-data/rrm-measurement",                                        "update_policy": {"type": "periodic", "interval_ms": 360000}},
+    {"id": 35, "filter": "/cisco-platform-software/system-usages",                                                  "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 36, "filter": "/qfp-dp-cmn-stats-oper-data/location",                                                    "update_policy": {"type": "periodic", "interval_ms": 3000}},
+    {"id": 37, "filter": "/wireless-ap-global-oper:ap-global-oper-data",                                            "update_policy": {"type": "periodic", "interval_ms": 30000}},
+    {"id": 38, "filter": "/wireless-access-point-oper:access-point-oper-data/ap-name-mac-map",                      "update_policy": {"type": "periodic", "interval_ms": 60000}}
+] %}
+
+{% for sub in subscriptions %}
+telemetry ietf subscription {{ sub.id }}
+ encoding encode-kvgpb
+ filter xpath {{ sub.filter }}
+ source-address {{ source_address }}
+ stream yang-push
+ {% if sub.update_policy.type == 'periodic' %}
+ update-policy periodic {{ sub.update_policy.interval_ms }}
+ {% elif sub.update_policy.type == 'on-change' %}
+ update-policy on-change
+ {% endif %}
+ receiver name TIG_STACK
+exit
+{% endfor %}
